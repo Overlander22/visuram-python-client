@@ -403,6 +403,17 @@ def test_poll_captures_stoercss(monkeypatch):
     assert client.last_stoercss == "Stoertaste_2_Blink"  # aber Status gemerkt
 
 
+def test_capture_stoercss_setzt_und_erhaelt():
+    """_capture_stoercss übernimmt STOERCSS und lässt es bei fehlendem Feld stehen."""
+    client = VisuRAMClient()
+    client._capture_stoercss(
+        "CONTEXT[OnCycleTimer]ARG[CURRENTBILDID:3;STOERCSS:Stoertaste_3_Alarm;]")
+    assert client.last_stoercss == "Stoertaste_3_Alarm"
+    # Antwort ohne STOERCSS überschreibt den letzten Wert NICHT
+    client._capture_stoercss("CONTEXT[OnCycleTimer]ARG[USER:;CCZEIT: 03.07.26 10:00;]")
+    assert client.last_stoercss == "Stoertaste_3_Alarm"
+
+
 def test_poll_stoercss_bleibt_bei_fehlendem_feld(monkeypatch):
     """Antwort ohne STOERCSS überschreibt den letzten Wert NICHT."""
     client = VisuRAMClient()

@@ -343,6 +343,9 @@ class VisuRAMClient:
             logger.info("BINITCALL ✓  CC600-Uhr: %s", parse_status(raw).get("CCZEIT", "?"))
         else:
             logger.info("BINITCALL ✓  (CCZEIT nicht sichtbar – ggf. Browser konkurriert)")
+        # STOERCSS (globaler Störtaste-/Sammelstörungs-Status) kommt zuverlässig
+        # in der BINITCALL-Antwort – hier mitnehmen (nicht jeder poll() liefert es).
+        self._capture_stoercss(raw)
         self.counter = 2
         self._connected = True
         self._trigger_counter = 3  # erste 3 Polls mit TRIGGERSERVERTIMER:true (wie Browser)
@@ -355,6 +358,14 @@ class VisuRAMClient:
             self._initial_sensors = self._global_callback(binitcall=True)
 
         logger.info("Verbindung erfolgreich. Beginne Polling …")
+
+    def _capture_stoercss(self, raw: str) -> None:
+        """Merkt den globalen Störtaste-Status (STOERCSS = Sammelstörung), wenn
+        die Antwort ihn trägt. Nur überschreiben, wenn vorhanden – so löscht ein
+        Response ohne STOERCSS den letzten bekannten Wert nicht."""
+        st = parse_status(raw)
+        if "STOERCSS" in st:
+            self.last_stoercss = st["STOERCSS"]
 
     # ── Einzelner Poll ────────────────────────────────────────────────────
     def poll(self) -> dict[str, dict]:
@@ -386,13 +397,10 @@ class VisuRAMClient:
 
         decoded = decode_xml_names(raw)
 
-        # Globalen Störtaste-Status mitnehmen (STOERCSS liegt IMMER in der
-        # CycleTimer-Antwort, unabhängig von BPB). Steuert das Alarm-Symbol
-        # oben rechts = Sammelstörung. Nur überschreiben, wenn im Response
-        # vorhanden, damit ein Response ohne STOERCSS den letzten Wert nicht löscht.
-        st = parse_status(raw)
-        if "STOERCSS" in st:
-            self.last_stoercss = st["STOERCSS"]
+        # Globalen Störtaste-Status mitnehmen, falls dieser Tick ihn liefert
+        # (Delta-Übertragung – nicht jeder CycleTimer trägt STOERCSS; die
+        # verlässliche Quelle ist die BINITCALL-Antwort in connect()).
+        self._capture_stoercss(raw)
 
         if "BPB:true" in decoded:
             return self._global_callback(binitcall=False)
