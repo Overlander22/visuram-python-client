@@ -240,6 +240,10 @@ class VisuRAMApp(hass.Hass):
             else:
                 self.log("Keine Sensordaten empfangen", level="WARNING")
 
+            # Sammelstörung (globaler Header-Indikator) als eigenen Text-Sensor.
+            if client.last_stoercss is not None:
+                self._push_stoercss_mqtt(client.last_stoercss)
+
         except Exception as exc:
             self.log(f"Fehler beim Polling: {exc}\n{traceback.format_exc()}",
                      level="ERROR")
@@ -380,6 +384,50 @@ class VisuRAMApp(hass.Hass):
             elif unit and not ha_unit:
                 attrs["einheit"] = unit
             self._mqtt_publish(attr_topic, json.dumps(attrs), retain=True)
+
+    # ── Sammelstörung (STOERCSS) ──────────────────────────────────────────
+    def _push_stoercss_mqtt(self, stoercss: str) -> None:
+        """
+        Publiziert den globalen Störtaste-Status (STOERCSS) aus dem VisuRAM-
+        Poll-Zyklus als Text-Sensor ``sensor.cc600_stoercss``. Das ist der Wert,
+        der das Alarm-Symbol oben rechts steuert (Sammelstörung).
+
+          "Stoertaste_0_Static" = keine Störung
+          alles andere          = Störung aktiv (rot) bzw. quittiert (grau)
+
+        Die Aktiv/Inaktiv-Auswertung + Benachrichtigung liegt BEWUSST in HA
+        (package sammelstoerung_alarm.yaml), damit die Schwelle ohne AppDaemon-
+        Deploy justierbar ist, sobald der reale Aktiv-Klassenname bekannt ist.
+        """
+        unique_id   = "cc600_stoercss"
+        state_topic = f"{MQTT_BASE}/sensor/{unique_id}/state"
+
+        discovery_key = (unique_id, "")
+        if discovery_key not in self._published_discovery:
+            config = {
+                "name":               "CC600 Sammelstörung (STOERCSS)",
+                "unique_id":          unique_id,
+                "object_id":          unique_id,
+                "state_topic":        state_topic,
+                "availability_topic": MQTT_AVAIL,
+                "has_entity_name":    False,
+                "icon":               "mdi:alarm-light",
+                "device":             DEVICE_INFO,
+            }
+            self._mqtt_publish(
+                f"{MQTT_DISCOVERY}/sensor/{unique_id}/config",
+                json.dumps(config), retain=True,
+            )
+            self._published_discovery.add(discovery_key)
+
+        # Änderungen protokollieren (hilft, den realen Aktiv-Klassennamen bei
+        # einer echten Störung im AppDaemon-Log abzulesen).
+        if stoercss != getattr(self, "_stoercss_last", None):
+            self.log(f"STOERCSS: {getattr(self, '_stoercss_last', None)!r} → "
+                     f"{stoercss!r}", level="INFO")
+            self._stoercss_last = stoercss
+
+        self._mqtt_publish(state_topic, stoercss, retain=True)
 
     # ── Zeit-Konvertierung ────────────────────────────────────────────────
     @staticmethod

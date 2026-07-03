@@ -306,6 +306,9 @@ class VisuRAMClient:
         self.counter   = 0
         self._connected = False
         self._trigger_counter = 0  # Anzahl verbleibender TRIGGER:true Polls nach connect()
+        # Zuletzt gesehener globaler Störtaste-Status (STOERCSS aus dem CycleTimer).
+        # Steuert das Alarm-Symbol oben rechts (Sammelstörung). None = noch nie gesehen.
+        self.last_stoercss: str | None = None
 
     # ── Verbindungsaufbau ────────────────────────────────────────────────
     def connect(self) -> None:
@@ -382,6 +385,15 @@ class VisuRAMClient:
             raise ConnectionError("Verbindung unterbrochen (BRELOAD) – Neuverbindung nötig")
 
         decoded = decode_xml_names(raw)
+
+        # Globalen Störtaste-Status mitnehmen (STOERCSS liegt IMMER in der
+        # CycleTimer-Antwort, unabhängig von BPB). Steuert das Alarm-Symbol
+        # oben rechts = Sammelstörung. Nur überschreiben, wenn im Response
+        # vorhanden, damit ein Response ohne STOERCSS den letzten Wert nicht löscht.
+        st = parse_status(raw)
+        if "STOERCSS" in st:
+            self.last_stoercss = st["STOERCSS"]
+
         if "BPB:true" in decoded:
             return self._global_callback(binitcall=False)
 

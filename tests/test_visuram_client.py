@@ -382,6 +382,43 @@ class TestVisuRAMClientConnect:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# poll(): globaler Störtaste-Status (STOERCSS) merken
+# (Als Modul-Funktion – die responses-dekorierte Connect-Klasse wird von pytest
+#  nicht eingesammelt; hier _post direkt mocken, damit der Test wirklich läuft.)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def test_poll_captures_stoercss(monkeypatch):
+    """poll() liest STOERCSS aus der CycleTimer-Antwort in last_stoercss."""
+    client = VisuRAMClient()
+    client._connected = True
+    client._trigger_counter = 0
+    resp = (
+        '{"d":"CONTEXT_x005B_OnCycleTimer_x005D_BDONTWAIT_x005B_true_x005D_'
+        'ARG_x005B_USER:;STOERCSS:Stoertaste_2_Blink;_x005D_'
+        'SERVICECOUNTER_x005B_2:789_x005D_"}'
+    )
+    monkeypatch.setattr(client, "_post", lambda s_arg: resp)
+    result = client.poll()
+    assert result == {}                                  # kein BPB → keine Sensoren
+    assert client.last_stoercss == "Stoertaste_2_Blink"  # aber Status gemerkt
+
+
+def test_poll_stoercss_bleibt_bei_fehlendem_feld(monkeypatch):
+    """Antwort ohne STOERCSS überschreibt den letzten Wert NICHT."""
+    client = VisuRAMClient()
+    client._connected = True
+    client._trigger_counter = 0
+    client.last_stoercss = "Stoertaste_0_Static"
+    resp = (
+        '{"d":"CONTEXT_x005B_OnCycleTimer_x005D_BDONTWAIT_x005B_true_x005D_'
+        'ARG_x005B_USER:;_x005D_SERVICECOUNTER_x005B_2:789_x005D_"}'
+    )
+    monkeypatch.setattr(client, "_post", lambda s_arg: resp)
+    client.poll()
+    assert client.last_stoercss == "Stoertaste_0_Static"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # build_set_value_arg / set_value
 # ─────────────────────────────────────────────────────────────────────────────
 

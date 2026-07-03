@@ -721,7 +721,23 @@
     "w1_value": "24,0 oC",
     "w2_value": "24,0 oC",
     "w1_label": "Lüftung: Raumsollwert-Tag",
-    "w2_label": "Nacht"
+    "w2_label": "Nacht",
+    "ha_label_w1": "01-Lüftung Sollwert Tag",
+    "zugriff": "rw"
+  },
+  {
+    "zone": "01",
+    "kanal": "12000",
+    "cc600_adr": "0101120002",
+    "feld_id_w1": null,
+    "feld_id_w2": null,
+    "desc": "Lüftung: Raumsollwert-Nacht",
+    "w1_value": "24,0 oC",
+    "w2_value": "",
+    "w1_label": "Lüftung: Raumsollwert-Nacht",
+    "w2_label": "",
+    "ha_label_w1": "01-Lüftung Sollwert Nacht",
+    "zugriff": "rw"
   },
   {
     "zone": "01",
@@ -2191,7 +2207,23 @@
     "w1_value": "28,0 oC",
     "w2_value": "28,0 oC",
     "w1_label": "Lüftung: Raumsollwert-Tag",
-    "w2_label": "Nacht"
+    "w2_label": "Nacht",
+    "ha_label_w1": "02-Lüftung Sollwert Tag",
+    "zugriff": "rw"
+  },
+  {
+    "zone": "02",
+    "kanal": "12000",
+    "cc600_adr": "0102120002",
+    "feld_id_w1": null,
+    "feld_id_w2": null,
+    "desc": "Lüftung: Raumsollwert-Nacht",
+    "w1_value": "28,0 oC",
+    "w2_value": "",
+    "w1_label": "Lüftung: Raumsollwert-Nacht",
+    "w2_label": "",
+    "ha_label_w1": "02-Lüftung Sollwert Nacht",
+    "zugriff": "rw"
   },
   {
     "zone": "02",
@@ -3316,7 +3348,23 @@
     "w1_value": "28,0 oC",
     "w2_value": "28,0 oC",
     "w1_label": "Lüftung: Raumsollwert-Tag",
-    "w2_label": "Nacht"
+    "w2_label": "Nacht",
+    "ha_label_w1": "03-Lüftung Sollwert Tag",
+    "zugriff": "rw"
+  },
+  {
+    "zone": "03",
+    "kanal": "12000",
+    "cc600_adr": "0103120002",
+    "feld_id_w1": null,
+    "feld_id_w2": null,
+    "desc": "Lüftung: Raumsollwert-Nacht",
+    "w1_value": "28,0 oC",
+    "w2_value": "",
+    "w1_label": "Lüftung: Raumsollwert-Nacht",
+    "w2_label": "",
+    "ha_label_w1": "03-Lüftung Sollwert Nacht",
+    "zugriff": "rw"
   },
   {
     "zone": "03",
@@ -4232,7 +4280,23 @@
     "w1_value": "30,0 oC",
     "w2_value": "30,0 oC",
     "w1_label": "Lüftung: Raumsollwert-Tag",
-    "w2_label": "Nacht"
+    "w2_label": "Nacht",
+    "ha_label_w1": "04-Lüftung Sollwert Tag",
+    "zugriff": "rw"
+  },
+  {
+    "zone": "04",
+    "kanal": "12000",
+    "cc600_adr": "0104120002",
+    "feld_id_w1": null,
+    "feld_id_w2": null,
+    "desc": "Lüftung: Raumsollwert-Nacht",
+    "w1_value": "30,0 oC",
+    "w2_value": "",
+    "w1_label": "Lüftung: Raumsollwert-Nacht",
+    "w2_label": "",
+    "ha_label_w1": "04-Lüftung Sollwert Nacht",
+    "zugriff": "rw"
   },
   {
     "zone": "04",
