@@ -351,6 +351,21 @@ Sonst Ablehnung + `WARNING` + Persistent Notification. Freigabe HP-kuratiert
 
 Doppelter Schutz: unsere Allowlist **und** die CC600-eigene Plausibilitätsprüfung.
 
+### Sammelstörung: `sensor.cc600_stoercss` (STOERCSS)
+
+Der globale Störtaste-/Sammelstörungs-Status der Anlage (das Alarm-Symbol oben
+rechts in VisuRAM) steckt im Poll-Status-Feld **`STOERCSS`** (kommt in der
+`OnCycleTimer`-/BINITCALL-Antwort, `parse_status`). `_capture_stoercss()` merkt ihn
+in `self.last_stoercss`; **aufgerufen in `connect()` UND `poll()`**.
+
+> **Wichtig:** STOERCSS wird als **Delta** übertragen und liegt **nicht in jedem
+> `poll()`-Tick**, aber zuverlässig in der **BINITCALL-Antwort beim `connect()`**.
+> Da `visuRAM_app` jeden Zyklus neu verbindet, füllt die connect()-Erfassung
+> `last_stoercss` verlässlich. `visuRAM_app._push_stoercss_mqtt()` veröffentlicht ihn
+> als Text-Sensor **`sensor.cc600_stoercss`** (`Stoertaste_0_…` = keine Störung, sonst
+> aktiv) und loggt Änderungen auf INFO. Alarm-Auswertung + Benachrichtigung liegen in
+> HA (`packages/sammelstoerung_alarm.yaml`, Repo *WWW_HA_Automatisierungen*).
+
 ---
 
 ## Tests
