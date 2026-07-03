@@ -48,8 +48,10 @@ def fetch_html(host: str, port: int, bild: int) -> str:
 def parse_feld_adrs(html: str) -> list[tuple[str, str, str]]:
     """→ Liste (feld_id_ohne_suffix, tooltip_adr, feldart). Feld + Container."""
     out = []
+    # InitFeld("FeldXX_Feld", "TOOLTIPADR:...;...", "", "");  -> KEIN ')' nach dem
+    # 2. Arg verlangen (es folgen weitere Argumente).
     pat = re.compile(
-        r'InitFeld\s*\(\s*"((?:Feld\d+|Container\d+Feld\d+)_Feld)"\s*,\s*"([^"]*)"\s*\)'
+        r'InitFeld\s*\(\s*"((?:Feld\d+|Container\d+Feld\d+)_Feld)"\s*,\s*"([^"]*)"'
     )
     for m in pat.finditer(html):
         fid    = m.group(1).replace("_Feld", "")
@@ -74,6 +76,10 @@ def load_adr_to_label() -> dict[str, str]:
 
 
 def main() -> None:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="192.168.178.83")
     ap.add_argument("--port", type=int, default=80)
