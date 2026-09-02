@@ -7,6 +7,9 @@ visuRAM:
   class: VisuRAMApp
   visurampc_host: "192.168.178.83"
   interval: 20
+  # Feldtabelle (FeldID -> cc600_adr) turnusmaessig neu aus VisuRAM.aspx lesen,
+  # damit Bildaenderungen ohne App-Neustart ankommen. Default 3600 s, 0 = aus.
+  html_map_interval: 3600
 
 area_mapping:
   module: area_mapping_app

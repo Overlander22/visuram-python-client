@@ -63,6 +63,9 @@ sys.path.insert(0, os.path.join(_ROOT, "appdaemon"))
 
 import visuRAM_app  # noqa: E402
 
+# Original-Client merken: TestSetValueGeschwisterwert patcht ihn temporaer.
+_ECHTER_CLIENT = visuRAM_app.VisuRAMClient
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
@@ -469,3 +472,257 @@ class TestNormalizeDecimal:
 
     def test_none_bleibt_none(self):
         assert _make_app()._normalize_decimal(None) is None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Feldtabelle turnusmäßig auffrischen (_refresh_html_map)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _refresh_app(html_adr_map, fetch_result):
+    """App mit gestubbtem _fetch_html_feld_adrs + aufgezeichneten run_in-Timern."""
+    app = _make_app()
+    app._host, app._port      = "testhost", 80
+    app._html_adr_map         = dict(html_adr_map)
+    app._logged_unknown       = {"Feld1"}
+    app._html_map_interval    = 3600
+    app._timers: list[tuple]  = []
+    app.run_in = lambda cb, delay, **kw: app._timers.append((cb, delay))
+    if isinstance(fetch_result, Exception):
+        def _fetch(host, port):
+            raise fetch_result
+    else:
+        def _fetch(host, port):
+            return dict(fetch_result)
+    app._fetch_html_feld_adrs = _fetch
+    return app
+
+
+class TestRefreshHtmlMap:
+    """Stündliche Auffrischung: übernimmt nur brauchbare Ergebnisse, stellt immer neu."""
+
+    def test_geaenderter_bildstand_wird_uebernommen(self):
+        # VisuRAM hat umnummeriert (Feld12→Feld77) und ein Feld ergänzt
+        app = _refresh_app({"Feld12": "0101123162"},
+                           {"Feld77": "0101123162", "Feld78": "0102500111"})
+        app._refresh_html_map()
+
+        assert app._html_adr_map == {"Feld77": "0101123162", "Feld78": "0102500111"}
+        # Warn-Dedup zurückgesetzt: neue Felder dürfen wieder einmalig warnen
+        assert app._logged_unknown == set()
+        assert any("Bildstand geändert" in m for lvl, m in app._logged)
+
+    def test_leeres_ergebnis_laesst_bisherige_map_stehen(self):
+        # VisuRAM kurz nicht erreichbar → NICHT die laufende Zuordnung abräumen
+        app = _refresh_app({"Feld12": "0101123162"}, {})
+        app._refresh_html_map()
+
+        assert app._html_adr_map == {"Feld12": "0101123162"}
+        assert app._logged_unknown == {"Feld1"}          # unverändert
+        assert any("behalte bisherige" in w for w in _warnings(app))
+
+    def test_unveraenderte_map_setzt_warn_dedup_nicht_zurueck(self):
+        app = _refresh_app({"Feld12": "0101123162"}, {"Feld12": "0101123162"})
+        app._refresh_html_map()
+
+        assert app._html_adr_map == {"Feld12": "0101123162"}
+        assert app._logged_unknown == {"Feld1"}
+        assert _warnings(app) == []
+
+    def test_timer_wird_immer_neu_gestellt(self):
+        for ergebnis in ({"Feld77": "0101123162"}, {}, RuntimeError("boom")):
+            app = _refresh_app({"Feld12": "0101123162"}, ergebnis)
+            app._refresh_html_map()
+            assert app._timers == [(app._refresh_html_map, 3600)]
+
+    def test_fetch_fehler_wird_gefangen_und_gewarnt(self):
+        app = _refresh_app({"Feld12": "0101123162"}, RuntimeError("boom"))
+        app._refresh_html_map()
+
+        assert app._html_adr_map == {"Feld12": "0101123162"}
+        assert any("Refresh fehlgeschlagen" in w for w in _warnings(app))
+
+    def test_intervall_null_stellt_keinen_timer(self):
+        app = _refresh_app({"Feld12": "0101123162"}, {"Feld77": "0101123162"})
+        app._html_map_interval = 0
+        app._refresh_html_map()
+        assert app._timers == []
+
+
+class TestSwitchEnumsUeberlebenFehlversuch:
+    """Ein fehlgeschlagener Refresh darf die Schalter-Texte nicht löschen."""
+
+    @resp_mock.activate
+    def test_http_fehler_laesst_switch_enums_stehen(self):
+        resp_mock.add(resp_mock.GET, _ASPX_URL, body="boom", status=500)
+
+        app = _make_app()
+        app._switch_enums = {"0101500212": {"0": "Aus", "1": "Auto", "2": "Ein"}}
+        assert app._fetch_html_feld_adrs("testhost", 80) == {}
+        assert app._switch_enums == {"0101500212": {"0": "Aus", "1": "Auto", "2": "Ein"}}
+
+    @resp_mock.activate
+    def test_erfolg_ersetzt_switch_enums(self):
+        resp_mock.add(resp_mock.GET, _ASPX_URL, body="'&WCFID=1&BildId=3", status=200)
+        resp_mock.add(resp_mock.GET, _ASPX_URL, body=_HTML_WITH_SWITCHES, status=200)
+
+        app = _make_app()
+        app._switch_enums = {"0999999991": {"0": "Aus", "1": "Ein"}}   # alter Bildstand
+        app._fetch_html_feld_adrs("testhost", 80)
+        assert "0999999991" not in app._switch_enums
+        assert app._switch_enums["0101500212"] == {"0": "Aus", "1": "Auto", "2": "Ein"}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Geschwister-Arbeitswert lesen (_current_raw_value)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class _FakeClient:
+    """Minimaler VisuRAMClient-Ersatz: Snapshot + vorbereitete Poll-Antworten."""
+
+    def __init__(self, sensors=None, polls=None, antwort=None, **kw):
+        self._initial_sensors = dict(sensors or {})
+        self._polls           = list(polls or [])
+        self.poll_calls       = 0
+        self.geschrieben: list[dict] = []
+        self._antwort         = antwort or _RESP_OK
+        self.last_stoercss    = None
+
+    def connect(self):
+        pass
+
+    def poll(self):
+        self.poll_calls += 1
+        return self._polls.pop(0) if self._polls else {}
+
+    def set_value(self, **kw):
+        self.geschrieben.append(kw)
+        return self._antwort
+
+
+def _poll_kracht():
+    raise ConnectionError("BRELOAD")
+
+
+class TestCurrentRawValue:
+    def _app(self):
+        app = _make_app()
+        app._html_adr_map = {"Feld107": "0102500211", "Feld144": "0102500212"}
+        return app
+
+    def test_wert_aus_snapshot_ohne_nachpoll(self):
+        app    = self._app()
+        client = _FakeClient({"Feld107_Feld": {"value": "3:00", "unit": "min:s"}})
+        assert app._current_raw_value(client, "0102500211") == "3:00"
+        assert client.poll_calls == 0
+
+    def test_fehlender_wert_wird_nachgepollt(self):
+        # Snapshot leer (BPB:false beim connect) – der Wert kommt erst im 2. Poll
+        app    = self._app()
+        client = _FakeClient({}, polls=[{}, {"Feld107_Feld": {"value": "3:00"}}])
+        assert app._current_raw_value(client, "0102500211") == "3:00"
+        assert client.poll_calls == 2
+
+    def test_dauerhaft_unlesbar_gibt_leer_nach_n_polls(self):
+        app    = self._app()
+        client = _FakeClient({})
+        assert app._current_raw_value(client, "0102500211", nachpolls=3) == ""
+        assert client.poll_calls == 3
+
+    def test_unbekannte_adresse_pollt_nicht(self):
+        app    = self._app()
+        client = _FakeClient({})
+        assert app._current_raw_value(client, "0109999991") == ""
+        assert client.poll_calls == 0
+
+    def test_poll_fehler_bricht_sauber_ab(self):
+        app    = self._app()
+        client = _FakeClient({})
+        client.poll = _poll_kracht
+        assert app._current_raw_value(client, "0102500211") == ""
+        assert any("Nachpoll" in w for w in _warnings(app))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Schreiben: Geschwister-Arbeitswert erhalten / Abbruch mit Begründung
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestSetValueGeschwisterwert:
+    """
+    Ziel 0102500212 (02-Bereg 2 Nord: Handstart) = W2 des Kanals 0102500211.
+    W1 (Gießdauer) muss unverändert mitgeschrieben werden.
+    """
+
+    def _app(self, html_adr_map, client, fetch_result=None):
+        app = _make_app()
+        app._host, app._port   = "testhost", 80
+        app._client            = types.SimpleNamespace(
+            base_url="http://testhost:80/RAMService")
+        app._html_adr_map      = dict(html_adr_map)
+        app._field_lookup      = {}
+        app._logged_unknown    = set()
+        app._adr_lookup        = {
+            "0102500211": {"unique_id": "cc600_0102500211", "zugriff": "rw"},
+            "0102500212": {"unique_id": "cc600_0102500212", "zugriff": "rw"},
+        }
+        app._notifications: list[tuple] = []
+        app._notify_user = lambda title, message, nid=None: app._notifications.append(
+            (title, message))
+        app.run_in = lambda cb, delay, **kw: None
+        app._fetch_html_feld_adrs = lambda host, port: dict(fetch_result or {})
+        visuRAM_app.VisuRAMClient = lambda host, port: client
+        return app
+
+    def teardown_method(self):
+        visuRAM_app.VisuRAMClient = _ECHTER_CLIENT
+
+    def test_w1_wird_erhalten_und_w2_geschrieben(self):
+        client = _FakeClient({"Feld107_Feld": {"value": "3:00", "unit": "min:s"}})
+        app    = self._app({"Feld107": "0102500211", "Feld144": "0102500212"}, client)
+
+        app._do_set_value({"cc600_adr": "0102500212", "value": "2"})
+
+        assert len(client.geschrieben) == 1
+        geschrieben = client.geschrieben[0]
+        assert geschrieben["cc600_adr"] == "0102500211"   # Kanal-Basis
+        assert geschrieben["w1"] == "3:00"                # unveränderter Geschwisterwert
+        assert geschrieben["w2"] == "2"
+        assert app._notifications == []
+
+    def test_veraltete_feldtabelle_heilt_sich_und_schreibt(self):
+        # Bildstand vom App-Start kennt 0102500211 noch nicht (Bild wurde erweitert);
+        # der Refresh beim Schreiben zieht die aktuelle Tabelle nach.
+        client = _FakeClient({"Feld107_Feld": {"value": "3:00", "unit": "min:s"}})
+        app    = self._app({"Feld113": "0102500212"}, client,
+                           fetch_result={"Feld107": "0102500211",
+                                         "Feld144": "0102500212"})
+
+        app._do_set_value({"cc600_adr": "0102500212", "value": "2"})
+
+        assert client.geschrieben[0]["w1"] == "3:00"
+        assert app._html_adr_map == {"Feld107": "0102500211", "Feld144": "0102500212"}
+        assert app._notifications == []
+
+    def test_unlesbarer_geschwisterwert_bricht_ab_und_nennt_grund(self):
+        # Snapshot leer und auch Nachpolls liefern nichts → kein Schreiben
+        client = _FakeClient({})
+        app    = self._app({"Feld107": "0102500211", "Feld144": "0102500212"}, client)
+
+        app._do_set_value({"cc600_adr": "0102500212", "value": "2"})
+
+        assert client.geschrieben == []
+        assert len(app._notifications) == 1
+        titel, text = app._notifications[0]
+        assert titel == "VisuRAM: Schreiben abgebrochen"
+        assert "0102500211" in text and "Snapshot leer" in text
+
+    def test_adresse_nicht_auf_dem_bild_nennt_diesen_grund(self):
+        # Geschwister-Adresse fehlt in der Tabelle UND der Refresh bringt sie nicht
+        client = _FakeClient({"Feld144_Feld": {"value": "0", "unit": ""}})
+        app    = self._app({"Feld144": "0102500212"}, client,
+                           fetch_result={"Feld144": "0102500212"})
+
+        app._do_set_value({"cc600_adr": "0102500212", "value": "2"})
+
+        assert client.geschrieben == []
+        _, text = app._notifications[0]
+        assert "steht nicht auf dem VisuRAM-Bild" in text

@@ -9,7 +9,9 @@ Reverse-engineered HTTP/JSON-Protokoll für **lokale Netzwerkintegration** – p
 
 - **Lesen: abgeschlossen & produktiv.** 133 HA-Entitäten (adress-basiert, selbstheilendes
   FeldID→cc600_adr-Mapping aus dem Live-HTML), korrekte Werte/Einheiten/Zeit/Enums (inkl.
-  Drehschalter), kuratierte Labels. 124 Tests grün.
+  Drehschalter), kuratierte Labels. Die FeldID→cc600_adr-Tabelle wird stündlich
+  aufgefrischt, damit Bildänderungen in VisuRAM ohne App-Neustart ankommen.
+  148 Tests grün.
 - **Schreiben: funktionsfähig & abgesichert (live getestet).** `visuram/set_value` v2:
   Allowlist `zugriff: rw|ro` (Default-Deny, 81 `rw` / 43 `ro`), automatische Kanal-/
   Arbeitswert-Ableitung (W1/W2) mit Erhalt des anderen Werts, **Auswertung der
@@ -169,6 +171,15 @@ auf derselben cc600_adr). Dazu lädt `visuRAM_app.py` beim Start per
 `_fetch_html_feld_adrs()` die TOOLTIPADR-Map (FeldID → cc600_adr) aus VisuRAM.aspx
 und gleicht sie gegen die bereits gemappten Adressen ab (Sicherheitsnetz ohne
 Fehlalarme durch Balken/Duplikate).
+
+**Auffrischen der Feldtabelle (stündlich).** Wird die VisuRAM-Seite im Betrieb
+erweitert oder werden die FeldIDs umnummeriert, liefe die App sonst bis zum
+nächsten Neustart auf dem alten Bildstand – Messwerte landeten an der falschen
+Entity und `set_value` bräche mit „Anderer Arbeitswert nicht lesbar" ab. Daher
+liest `_refresh_html_map()` die Tabelle turnusmäßig neu ein (Intervall
+`html_map_interval` in `apps.yaml`, Default 3600 s, `0` = aus). Übernommen wird
+nur ein **nicht leeres** Ergebnis: eine kurzzeitig nicht erreichbare VisuRAM darf
+die laufende Zuordnung nicht abräumen. Das gilt auch für die Schalter-Enums.
 
 ### Deployment auf HA-Server
 
@@ -339,6 +350,15 @@ Alternativ `feld_id` statt `cc600_adr` (wird live aufgelöst). **Expertenmodus:*
 `w1`/`w2` (dann ist `cc600_adr` die Kanal-Basis) überschreiben `value`. Für Dashboard-Buttons
 das Event in einem HA-Skript kapseln.
 
+**Geschwister-Arbeitswert.** Ein CC600-Kanal wird immer mit beiden Arbeitswerten
+geschrieben, der jeweils andere muss also vorher gelesen und unverändert
+mitgesendet werden. Fehlt er im BINITCALL-Snapshot (DataCom45 liefert bei
+`BPB:false` noch nichts), pollt `_current_raw_value()` bis zu drei Mal nach; ist
+die Adresse gar nicht in der Feldtabelle, wird diese einmalig sofort aufgefrischt.
+Erst wenn der Wert dann immer noch fehlt, bricht die App ab (Persistent
+Notification **mit Grund**) – lieber nicht schalten als den Nachbarwert mit einem
+leeren Wert überschreiben.
+
 **Schreib-Freigabe (Allowlist, Default-Deny):** geschrieben wird **nur**, wenn der Ziel-Punkt
 im Mapping `"zugriff": "rw"` hat (`_is_writable()` gegen `load_adr_lookup()`, Default `ro`).
 Sonst Ablehnung + `WARNING` + Persistent Notification. Freigabe HP-kuratiert
@@ -375,7 +395,7 @@ pytest tests/ -v
 pytest tests/ -v --cov=scripts --cov-report=term-missing
 ```
 
-124 Tests (Stand 07.06.2026).
+148 Tests (Stand 02.09.2026).
 
 ---
 

@@ -95,6 +95,8 @@ class VisuRAMApp(hass.Hass):
         self.log(f"{len(self._field_names)} Sensor-Namen geladen")
         self.log(f"{len(self._adr_lookup)} Adress-Mappings geladen")
 
+        self._host, self._port = host, port
+
         # TOOLTIPADR-Lookup aus VisuRAM.aspx HTML: feld_id → cc600_adr (LIVE-Wahrheit).
         # Damit ist die Zuordnung immun gegen FeldID-Umnummerierungen (BildID 3):
         # feld_id → cc600_adr (hier, live) → Entity (self._adr_lookup, stabil).
@@ -143,6 +145,16 @@ class VisuRAMApp(hass.Hass):
         # Ersten Poll sofort, dann alle N Sekunden
         self.run_every(self._poll, "now", interval)
 
+        # Feldtabelle periodisch auffrischen (Default: stündlich). Ohne das gilt
+        # der Bildstand vom App-Start bis zum nächsten Neustart – wird VisuRAM.aspx
+        # zwischendurch erweitert/umnummeriert, laufen Lese- UND Schreibpfad auf
+        # veralteten FeldIDs (Werte an falscher Entity bzw. "Anderer Arbeitswert
+        # nicht lesbar" beim Schreiben). 0 = Auffrischen aus.
+        self._html_map_interval = int(self.args.get("html_map_interval", 3600))
+        if self._html_map_interval > 0:
+            self.run_in(self._refresh_html_map, self._html_map_interval)
+            self.log(f"Feldtabelle wird alle {self._html_map_interval}s aufgefrischt")
+
         # Schalten: AppDaemon-internen Service + HA-Event-Listener registrieren.
         # Der register_service ist NUR AppDaemon-intern (taucht nicht in HA auf);
         # für HA-getriebene Steuerung (Automationen/Buttons/REST) lauschen wir auf
@@ -166,7 +178,11 @@ class VisuRAMApp(hass.Hass):
         FELDART:Schalter-Felder (Drehschalter), die im Stream nur die Zahl liefern.
         """
         import requests as _req
-        self._switch_enums: dict[str, dict] = {}
+        # Enums in eine LOKALE Map bauen und erst bei Erfolg übernehmen: ein
+        # fehlgeschlagener Refresh darf die bestehenden Schalter-Texte nicht löschen.
+        if not hasattr(self, "_switch_enums"):
+            self._switch_enums: dict[str, dict] = {}
+        switch_enums: dict[str, dict] = {}
         try:
             session = _req.Session()
             session.headers.update({
@@ -204,8 +220,9 @@ class VisuRAMApp(hass.Hass):
                     css = re.search(r"CSSSTUFEN:([^;]+)", params)
                     nst = len([x for x in css.group(1).split("|") if x]) if css else 0
                     if nst in _SWITCH_ENUMS:
-                        self._switch_enums[adr] = _SWITCH_ENUMS[nst]
+                        switch_enums[adr] = _SWITCH_ENUMS[nst]
 
+            self._switch_enums = switch_enums
             self.log(
                 f"HTML-Analyse: {len(result)} FeldIDs mit TOOLTIPADR, "
                 f"{len(self._switch_enums)} Schalter-Enums geladen"
@@ -215,6 +232,58 @@ class VisuRAMApp(hass.Hass):
         except Exception as exc:
             self.log(f"HTML-Analyse fehlgeschlagen: {exc}", level="WARNING")
             return {}
+
+    def _setze_html_map(self, neu: dict[str, str]) -> bool:
+        """
+        Neu gelesene Feldtabelle übernehmen – aber nur, wenn sie brauchbar ist.
+
+        Eine leere Map bedeutet "VisuRAM war gerade nicht lesbar" (HTTP-Fehler,
+        fehlende WCFID) und darf die laufende Zuordnung NICHT ersetzen: sonst
+        stünden alle Entities ohne Adresse da. Rückgabe: True, wenn sich der
+        Bildstand tatsächlich geändert hat.
+        """
+        if not neu:
+            self.log("Feldtabelle: kein Ergebnis – behalte bisherige Map "
+                     f"({len(self._html_adr_map)} Felder)", level="WARNING")
+            return False
+        if neu == self._html_adr_map:
+            self.log("Feldtabelle: unverändert", level="DEBUG")
+            return False
+        dazu = set(neu) - set(self._html_adr_map)
+        weg  = set(self._html_adr_map) - set(neu)
+        self._html_adr_map   = neu        # atomarer Referenz-Tausch
+        self._logged_unknown = set()      # geänderte Felder dürfen wieder warnen
+        self.log(f"Feldtabelle: Bildstand geändert – {len(neu)} Felder "
+                 f"(+{len(dazu)} / -{len(weg)}), Zuordnung aktualisiert")
+        return True
+
+    def _feld_fuer_adr(self, adr: str) -> str | None:
+        """FeldID zu einer cc600_adr aus der aktuellen Feldtabelle (oder None).
+        Bei mehrfach belegter Adresse gewinnt – wie im Lesepfad – der letzte Eintrag."""
+        return {a: f for f, a in self._html_adr_map.items()}.get(adr)
+
+    def _refresh_html_map(self, kwargs=None) -> None:
+        """
+        Feldtabelle (FeldID → cc600_adr) turnusmäßig neu aus VisuRAM.aspx lesen.
+
+        Hintergrund: die Tabelle wurde bisher nur beim App-Start geholt. Wird das
+        VisuRAM-Bild danach erweitert oder werden die FeldIDs umnummeriert, zeigt
+        die App bis zum Neustart auf den alten Stand – Messwerte landen dann an der
+        falschen Entity, und `set_value` bricht mit "Anderer Arbeitswert nicht
+        lesbar" ab, weil der Geschwisterwert unter der alten FeldID gesucht wird.
+
+        Die neue Map wird NUR übernommen, wenn sie nicht leer ist: eine kurzzeitig
+        nicht erreichbare VisuRAM (HTTP-Fehler, fehlende WCFID) darf die laufende
+        Zuordnung nicht abräumen. Der Timer wird immer neu gestellt – auch nach
+        einem Fehlversuch.
+        """
+        try:
+            self._setze_html_map(self._fetch_html_feld_adrs(self._host, self._port))
+        except Exception as exc:
+            self.log(f"Feldtabelle-Refresh fehlgeschlagen: {exc}", level="WARNING")
+        finally:
+            if getattr(self, "_html_map_interval", 0) > 0:
+                self.run_in(self._refresh_html_map, self._html_map_interval)
 
     # ── Polling ──────────────────────────────────────────────────────────
     def _poll(self, kwargs) -> None:
@@ -536,15 +605,34 @@ class VisuRAMApp(hass.Hass):
             return ",".join(str(v) for v in value)
         return value
 
-    def _current_raw_value(self, client, adr: str) -> str:
+    def _current_raw_value(self, client, adr: str, nachpolls: int = 3) -> str:
         """Aktueller CC600-Roh-Wert (ohne Einheit) einer Adresse aus dem letzten
-        GlobalCallback – um beim Schreiben den jeweils anderen Arbeitswert zu erhalten."""
-        rev = {a: f for f, a in self._html_adr_map.items()}
-        feld = rev.get(adr)
+        GlobalCallback – um beim Schreiben den jeweils anderen Arbeitswert zu erhalten.
+
+        Der BINITCALL-Snapshot ist nicht garantiert vollständig: liefert DataCom45
+        beim Verbindungsaufbau noch keine Daten (BPB:false), ist er sogar leer. Der
+        Lesepfad sammelt deshalb über mehrere Polls – hier wird bei fehlendem Wert
+        genauso nachgepollt, statt den Schreibvorgang sofort abzubrechen.
+        """
+        feld = self._feld_fuer_adr(adr)
         if not feld:
             return ""
-        s = (getattr(client, "_initial_sensors", {}) or {}).get(f"{feld}_Feld") or {}
-        return str(s.get("value", ""))
+        sensors = dict(getattr(client, "_initial_sensors", {}) or {})
+        for versuch in range(nachpolls + 1):
+            wert = str((sensors.get(f"{feld}_Feld") or {}).get("value", ""))
+            if wert:
+                if versuch:
+                    self.log(f"{adr} ({feld}) erst nach {versuch} Nachpoll(s) lesbar",
+                             level="DEBUG")
+                return wert
+            if versuch == nachpolls:
+                break
+            try:
+                sensors.update(client.poll() or {})
+            except Exception as exc:
+                self.log(f"Nachpoll für {adr} fehlgeschlagen: {exc}", level="WARNING")
+                break
+        return ""
 
     # ── Schalten: Einstiegspunkte (AppDaemon-Service + HA-Event) ─────────
     def _handle_set_value(self, namespace: str, domain: str, service: str,
@@ -630,11 +718,28 @@ class VisuRAMApp(hass.Hass):
                 ch_adr    = target[:-1] + "1"
                 other_adr = ch_adr if p == "2" else (target[:-1] + "2")
                 other     = self._current_raw_value(client, other_adr)
+                if not other and not self._feld_fuer_adr(other_adr):
+                    # Adresse steht (noch) nicht in unserer Feldtabelle: typisch nach
+                    # einer Bildänderung in VisuRAM. Tabelle sofort neu einlesen statt
+                    # bis zum nächsten Turnus/Neustart zu warten, dann erneut lesen.
+                    self.log(f"set_value: {other_adr} nicht in der Feldtabelle – "
+                             "frische Tabelle an und versuche erneut", level="WARNING")
+                    if self._setze_html_map(
+                            self._fetch_html_feld_adrs(self._host, self._port)):
+                        other = self._current_raw_value(client, other_adr)
                 # Sicherheit: existiert ein Geschwister-Arbeitswert, konnten wir ihn
                 # aber nicht lesen → abbrechen, um ihn nicht zu überschreiben.
                 if not other and other_adr in self._adr_lookup:
+                    if not self._feld_fuer_adr(other_adr):
+                        grund = ("Adresse steht nicht auf dem VisuRAM-Bild "
+                                 "(Feldtabelle veraltet oder Bild geändert)")
+                    elif not (getattr(client, "_initial_sensors", None) or {}):
+                        grund = ("VisuRAM lieferte beim Verbindungsaufbau keine "
+                                 "Feldwerte (Snapshot leer), Nachpolls ebenfalls nicht")
+                    else:
+                        grund = "Wert kam auch nach mehreren Nachpolls nicht"
                     msg = (f"Anderer Arbeitswert ({other_adr}) nicht lesbar – Schreiben "
-                           "abgebrochen, um ihn nicht zu überschreiben.")
+                           f"abgebrochen, um ihn nicht zu überschreiben. Grund: {grund}.")
                     self.log(f"set_value: {msg}", level="WARNING")
                     self._notify_user("VisuRAM: Schreiben abgebrochen",
                                       f"{target}: {msg}", nid=f"visuram_setvalue_{target}")
