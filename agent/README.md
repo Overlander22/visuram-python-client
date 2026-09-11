@@ -3,7 +3,13 @@
 Kleiner HTTP-Agent auf dem Windows-PC mit VisuRAM/RAMService, damit Home
 Assistant die RS-232-Störung aus der Ferne beheben kann.
 
-**Stand:** 11.09.2026 – gebaut und lokal getestet, auf dem N-150 noch nicht installiert.
+**Stand:** 11.09.2026 – auf dem N-150 installiert und produktiv, Stufe 1 live getestet.
+
+Erhobene Werte der Anlage: Dienst `RAMService` (kein eigener DataCom-Dienst),
+USB-Adapter Prolific PL2303GT (COM3),
+Instanz-ID `USB\VID_067B&PID_23A3\BBAJC143M08`, Rechnername `VISURAM_PC`.
+Beim Testneustart meldete der Agent anschließend `laufzeit_s: 2` mit frischer
+Prozess-ID – der Dienst wird also wirklich gestoppt und neu gestartet.
 
 ---
 
@@ -52,8 +58,21 @@ werden muss.
 
 ## Installation auf dem N-150
 
-1. Den Ordner `agent/` auf den VisuRAM-PC kopieren (USB-Stick, Netzlaufwerk
-   oder `git clone` – egal, es sind zwei Dateien).
+1. Den Ordner `agent/` auf den VisuRAM-PC kopieren – z. B. nach `C:\Temp\agent`.
+   Wohin ist egal, beide `.ps1` müssen nur im selben Ordner liegen; der
+   Installer legt sich selbst nach `C:\ProgramData\RAMServiceAgent`. Am
+   bequemsten direkt aus GitHub, PowerShell als Administrator:
+
+   ```powershell
+   New-Item -ItemType Directory -Force C:\Temp\agent | Out-Null
+   Set-Location C:\Temp\agent
+   $b = 'https://raw.githubusercontent.com/Overlander22/visuram-python-client/main/agent/'
+   Invoke-WebRequest ($b + 'ramservice-agent.ps1') -OutFile ramservice-agent.ps1
+   Invoke-WebRequest ($b + 'install-ramservice-agent.ps1') -OutFile install-ramservice-agent.ps1
+   ```
+
+   Beim Kopieren über Netzwerk/Browser markiert Windows die Dateien ggf. als
+   „aus dem Internet" – dann einmal `Get-ChildItem *.ps1 | Unblock-File`.
 2. **PowerShell als Administrator** öffnen und im Ordner ausführen:
 
    ```powershell
@@ -73,6 +92,15 @@ Am Ende gibt er die Zeile aus, die in die HA-`secrets.yaml` gehört:
 
 ```yaml
 ramservice_agent_token: "<48 Hex-Zeichen>"
+```
+
+Falls das Fenster schon zu ist: `C:\ProgramData` ist in Windows ein
+**versteckter** Ordner und im Explorer nicht sichtbar. Den Token holt man am
+einfachsten so (PowerShell als Administrator – die Datei ist per ACL auf
+SYSTEM/Administratoren beschränkt):
+
+```powershell
+(Get-Content C:\ProgramData\RAMServiceAgent\agent-config.json -Raw | ConvertFrom-Json).token
 ```
 
 > **Warum eine geplante Aufgabe und kein Windows-Dienst:** Ein PowerShell-Skript
@@ -133,9 +161,14 @@ existierenden Dienstnamen geprüft, damit nichts geschaltet wird:
 * Sperrzeit: dieselbe Aktion sofort erneut → 429; eine **andere** Aktion sofort
   danach → wird ausgeführt
 
-Nicht automatisiert testbar und deshalb beim ersten Einsatz auf dem N-150 zu
-beobachten: das tatsächliche Stoppen/Starten von RAMService, der USB-Reset und
-der Neustart.
+Auf dem N-150 selbst verifiziert (11.09.2026): `/status` liefert Dienst-, USB-
+und Windows-Zustand, und `/restart-service` startet RAMService wirklich neu
+(danach `laufzeit_s: 2`, neue Prozess-ID; der CC600 lieferte einen Zyklus lang
+nur 79 statt 184 Felder, war 30 s später wieder vollständig).
+
+**Noch ungetestet:** `/reset-usb` und `/reboot` sowie die harte Stufe im
+Neustart (Prozess beenden, wenn der Dienst in „StopPending" hängt) – dafür
+müsste RAMService erst einmal wirklich klemmen.
 
 ## Gegenstücke in Home Assistant
 
