@@ -12,6 +12,8 @@ venv/
 
 # Konfigurationsdateien mit Zugangsdaten – NICHT in Git!
 config_local.py
+agent/agent-config.json
+agent/*.log
 *.env
 .env
 
