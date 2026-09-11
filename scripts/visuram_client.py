@@ -309,6 +309,11 @@ class VisuRAMClient:
         # Zuletzt gesehener globaler Störtaste-Status (STOERCSS aus dem CycleTimer).
         # Steuert das Alarm-Symbol oben rechts (Sammelstörung). None = noch nie gesehen.
         self.last_stoercss: str | None = None
+        # Zuletzt gesehene CC600-Uhrzeit (CCZEIT, Format "TT.MM.JJ hh:mm" – nur
+        # Minutenauflösung). Kommt aus der BINITCALL-Antwort und gelegentlich aus
+        # dem CycleTimer. Diagnose-Wert: bleibt die Uhr stehen, liefert DataCom45
+        # keine frischen CC600-Daten mehr. None = noch nie gesehen.
+        self.last_cczeit: str | None = None
 
     # ── Verbindungsaufbau ────────────────────────────────────────────────
     def connect(self) -> None:
@@ -343,9 +348,9 @@ class VisuRAMClient:
             logger.info("BINITCALL ✓  CC600-Uhr: %s", parse_status(raw).get("CCZEIT", "?"))
         else:
             logger.info("BINITCALL ✓  (CCZEIT nicht sichtbar – ggf. Browser konkurriert)")
-        # STOERCSS (globaler Störtaste-/Sammelstörungs-Status) kommt zuverlässig
-        # in der BINITCALL-Antwort – hier mitnehmen (nicht jeder poll() liefert es).
-        self._capture_stoercss(raw)
+        # STOERCSS (Störtaste) und CCZEIT (CC600-Uhr) kommen zuverlässig in der
+        # BINITCALL-Antwort – hier mitnehmen (nicht jeder poll() liefert sie).
+        self._capture_status(raw)
         self.counter = 2
         self._connected = True
         self._trigger_counter = 3  # erste 3 Polls mit TRIGGERSERVERTIMER:true (wie Browser)
@@ -359,13 +364,16 @@ class VisuRAMClient:
 
         logger.info("Verbindung erfolgreich. Beginne Polling …")
 
-    def _capture_stoercss(self, raw: str) -> None:
-        """Merkt den globalen Störtaste-Status (STOERCSS = Sammelstörung), wenn
-        die Antwort ihn trägt. Nur überschreiben, wenn vorhanden – so löscht ein
-        Response ohne STOERCSS den letzten bekannten Wert nicht."""
+    def _capture_status(self, raw: str) -> None:
+        """Merkt globale Statusfelder (STOERCSS = Sammelstörung, CCZEIT =
+        CC600-Uhr), wenn die Antwort sie trägt. Jeweils nur überschreiben, wenn
+        vorhanden – so löscht ein Response ohne das Feld den letzten bekannten
+        Wert nicht (Delta-Übertragung: nicht jeder Tick liefert beide)."""
         st = parse_status(raw)
         if "STOERCSS" in st:
             self.last_stoercss = st["STOERCSS"]
+        if st.get("CCZEIT"):
+            self.last_cczeit = st["CCZEIT"]
 
     # ── Einzelner Poll ────────────────────────────────────────────────────
     def poll(self) -> dict[str, dict]:
@@ -397,10 +405,11 @@ class VisuRAMClient:
 
         decoded = decode_xml_names(raw)
 
-        # Globalen Störtaste-Status mitnehmen, falls dieser Tick ihn liefert
+        # Globale Statusfelder (Störtaste, CC600-Uhr) mitnehmen, falls dieser
+        # Tick sie liefert
         # (Delta-Übertragung – nicht jeder CycleTimer trägt STOERCSS; die
         # verlässliche Quelle ist die BINITCALL-Antwort in connect()).
-        self._capture_stoercss(raw)
+        self._capture_status(raw)
 
         if "BPB:true" in decoded:
             return self._global_callback(binitcall=False)

@@ -123,6 +123,10 @@ visuram_python_client/
 │   ├── area_mapping_app.py       # AppDaemon-App: Floors/Areas/Labels automatisch zuweisen
 │   ├── apps.yaml                 # AppDaemon-App-Konfiguration beider Apps
 │   └── appdaemon.yaml            # AppDaemon-Hauptkonfig (Referenz; liegt am Server im Add-on-Root)
+├── agent/                        # HTTP-Agent FUER DEN VISURAM-PC (Windows)
+│   ├── ramservice-agent.ps1      # RAMService neu starten / USB-Reset / PC-Neustart
+│   ├── install-ramservice-agent.ps1  # Einrichtung als geplante Aufgabe (SYSTEM)
+│   └── README.md                 # Installation, Absicherung, Pruefen
 ├── data/
 │   ├── cc600_channel_mapping.json  # 486 CC600-Kanäle (438 Parameterzeile + 48 HTML) mit FeldID-Mapping
 │   ├── all_cc600_channels.json     # Rohdaten aus HAR-Analyse
@@ -375,7 +379,7 @@ Doppelter Schutz: unsere Allowlist **und** die CC600-eigene Plausibilitätsprüf
 
 Der globale Störtaste-/Sammelstörungs-Status der Anlage (das Alarm-Symbol oben
 rechts in VisuRAM) steckt im Poll-Status-Feld **`STOERCSS`** (kommt in der
-`OnCycleTimer`-/BINITCALL-Antwort, `parse_status`). `_capture_stoercss()` merkt ihn
+`OnCycleTimer`-/BINITCALL-Antwort, `parse_status`). `_capture_status()` merkt ihn
 in `self.last_stoercss`; **aufgerufen in `connect()` UND `poll()`**.
 
 > **Wichtig:** STOERCSS wird als **Delta** übertragen und liegt **nicht in jedem
@@ -385,6 +389,34 @@ in `self.last_stoercss`; **aufgerufen in `connect()` UND `poll()`**.
 > als Text-Sensor **`sensor.cc600_stoercss`** (`Stoertaste_0_…` = keine Störung, sonst
 > aktiv) und loggt Änderungen auf INFO. Alarm-Auswertung + Benachrichtigung liegen in
 > HA (`packages/sammelstoerung_alarm.yaml`, Repo *WWW_HA_Automatisierungen*).
+
+### Verbindungs-Diagnose: Datenstand, Pollstatus, CC600-Uhr
+
+Verliert der VisuRAM-PC die RS-232-Verbindung zum CC600, zeigt VisuRAM **überall
+`??`** – die Felder tragen dann den Wert `?`, den `parse_sensors()` überspringt.
+Das Polling selbst läuft dabei ungestört weiter (VisuRAM antwortet ja), und die
+MQTT-Sensoren behalten wegen `retain` ihren letzten Wert. In HA sieht die Anlage
+dann völlig normal aus, nur eingefroren.
+
+`_push_diag_mqtt()` veröffentlicht deshalb vier Diagnose-Entities
+(`entity_category: diagnostic`):
+
+| Entity | Inhalt | Fortschreibung |
+| --- | --- | --- |
+| `sensor.cc600_letzter_poll` | Zeitstempel des letzten Poll-**Versuchs** | jeder Zyklus, auch bei Fehler |
+| `sensor.cc600_datenstand` | Zeitstempel des letzten Polls **mit Feldwerten** | nur bei echten Werten |
+| `sensor.cc600_pollstatus` | `ok` \| `keine_daten` \| `fehler` (Attribute `felder`, `fehler`) | jeder Zyklus |
+| `sensor.cc600_uhr` | CC600-Uhrzeit `CCZEIT` (Minutenauflösung, via `_capture_status()` in `last_cczeit`) | wenn geliefert |
+| `sensor.cc600_felder` | Anzahl Feldwerte im Zyklus (0 bei `??`) | jeder Zyklus |
+
+Aus **Datenstand alt + Poll frisch** folgt eindeutig „CC600 liefert nichts"
+(→ RAMService neu starten); steht auch der Poll still, liegt es an
+AppDaemon/HA. Alarm und Auswertung liegen in HA
+(`packages/visuram_verbindung.yaml`, Repo *WWW_HA_Automatisierungen*).
+
+Der Datenstand wird bewusst **nur** bei echten Feldwerten fortgeschrieben – er
+ist die Alterungsuhr des Alarms. Gleiches gilt für `CCZEIT`: ohne frischen Wert
+bleibt der letzte stehen, statt auf `unknown` zu springen.
 
 ---
 

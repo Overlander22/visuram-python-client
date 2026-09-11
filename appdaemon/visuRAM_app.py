@@ -23,6 +23,7 @@ apps.yaml Beispiel:
     interval: 20
 """
 
+import datetime
 import json
 import os
 import re
@@ -313,9 +314,22 @@ class VisuRAMApp(hass.Hass):
             if client.last_stoercss is not None:
                 self._push_stoercss_mqtt(client.last_stoercss)
 
+            # Diagnose: Datenstand/Pollstatus/CC600-Uhr (Basis des Eingefroren-
+            # Alarms in HA, package visuram_verbindung.yaml).
+            self._push_diag_mqtt(
+                status="ok" if sensors else "keine_daten",
+                felder=len(sensors),
+                cczeit=client.last_cczeit,
+            )
+
         except Exception as exc:
             self.log(f"Fehler beim Polling: {exc}\n{traceback.format_exc()}",
                      level="ERROR")
+            # Auch der Fehlerfall ist eine Information: VisuRAM/RAMService war
+            # nicht erreichbar bzw. hat die Verbindung abgelehnt. Der Datenstand
+            # bleibt dabei bewusst stehen - er markiert die letzten echten Werte.
+            self._push_diag_mqtt(status="fehler", felder=0,
+                                 fehler=f"{type(exc).__name__}: {exc}"[:200])
 
     # ── MQTT Entity Update ────────────────────────────────────────────────
     def _push_sensors_mqtt(self, sensors: dict) -> None:
@@ -497,6 +511,125 @@ class VisuRAMApp(hass.Hass):
             self._stoercss_last = stoercss
 
         self._mqtt_publish(state_topic, stoercss, retain=True)
+
+    # ── Diagnose: Datenstand / Pollstatus / CC600-Uhr ───────────────────
+    # Discovery-Definition der vier Diagnose-Entities. entity_category
+    # "diagnostic" haelt sie aus der normalen Geraete-Ansicht heraus.
+    _DIAG_ENTITIES = {
+        "cc600_datenstand": {
+            "name":         "CC600 Datenstand",
+            "device_class": "timestamp",
+            "icon":         "mdi:database-clock",
+        },
+        "cc600_letzter_poll": {
+            "name":         "CC600 letzter Poll",
+            "device_class": "timestamp",
+            "icon":         "mdi:timer-sync",
+        },
+        "cc600_pollstatus": {
+            "name": "CC600 Pollstatus",
+            "icon": "mdi:lan-connect",
+        },
+        "cc600_uhr": {
+            "name": "CC600 Uhr",
+            "icon": "mdi:clock-outline",
+        },
+        # Eigene Entity (nicht nur Attribut), damit der Verlauf im Recorder
+        # landet: bei der naechsten echten Stoerung ist damit belegbar, ob
+        # wirklich NULL Felder ankommen oder doch noch ein Rest durchlaeuft.
+        # Nur im zweiten Fall muesste der Alarm auf eine Mindest-Feldzahl
+        # umgestellt werden.
+        "cc600_felder": {
+            "name":        "CC600 Felder geliefert",
+            "icon":        "mdi:counter",
+            "state_class": "measurement",
+        },
+    }
+
+    def _push_diag_mqtt(self, status: str, felder: int,
+                        cczeit: str | None = None, fehler: str = "") -> None:
+        """
+        Publiziert den Verbindungs-/Datenstand als Diagnose-Entities. Damit ist
+        in HA unterscheidbar, WO es klemmt (package visuram_verbindung.yaml):
+
+          sensor.cc600_letzter_poll  Zeitstempel des letzten Poll-VERSUCHS.
+                                     Steht er still -> AppDaemon/HA pollt nicht
+                                     mehr; ein RAMService-Neustart hilft dann
+                                     nicht.
+          sensor.cc600_datenstand    Zeitstempel des letzten Polls MIT echten
+                                     Feldwerten. Steht er still, waehrend
+                                     letzter_poll weiterlaeuft -> der CC600
+                                     liefert nichts mehr (VisuRAM zeigt dann
+                                     ueberall "??") -> genau der Fall, in dem
+                                     RAMService neu gestartet werden muss.
+          sensor.cc600_pollstatus    ok | keine_daten | fehler
+                                     (Attribute: felder, fehler)
+          sensor.cc600_felder        Anzahl Feldwerte im letzten Zyklus (0 bei
+                                     "??"). Eigene Entity, damit der Verlauf im
+                                     Recorder steht.
+          sensor.cc600_uhr           CC600-Uhrzeit (CCZEIT, Minutenaufloesung).
+                                     Zweitmeinung: bleibt bei toter RS232-
+                                     Strecke ebenfalls stehen.
+
+        Der Datenstand wird bewusst NUR bei echten Feldwerten fortgeschrieben -
+        er ist die Alterungsuhr, aus der HA den Eingefroren-Alarm ableitet.
+        Gleiches gilt fuer die CC600-Uhr: ohne frischen CCZEIT bleibt der letzte
+        Wert stehen, statt auf "unknown" zu springen.
+        """
+        jetzt = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+        werte: dict[str, str] = {
+            "cc600_letzter_poll": jetzt,
+            "cc600_pollstatus":   status,
+            "cc600_felder":       str(felder),
+        }
+        if felder:
+            werte["cc600_datenstand"] = jetzt
+        if cczeit:
+            werte["cc600_uhr"] = cczeit
+
+        for unique_id, wert in werte.items():
+            meta        = self._DIAG_ENTITIES[unique_id]
+            state_topic = f"{MQTT_BASE}/sensor/{unique_id}/state"
+            attr_topic  = f"{MQTT_BASE}/sensor/{unique_id}/attributes"
+
+            if (unique_id, "") not in self._published_discovery:
+                config = {
+                    "name":                  meta["name"],
+                    "unique_id":             unique_id,
+                    "object_id":             unique_id,
+                    "state_topic":           state_topic,
+                    "json_attributes_topic": attr_topic,
+                    "availability_topic":    MQTT_AVAIL,
+                    "has_entity_name":       False,
+                    "entity_category":       "diagnostic",
+                    "icon":                  meta["icon"],
+                    "device":                DEVICE_INFO,
+                }
+                for opt in ("device_class", "state_class"):
+                    if opt in meta:
+                        config[opt] = meta[opt]
+                self._mqtt_publish(
+                    f"{MQTT_DISCOVERY}/sensor/{unique_id}/config",
+                    json.dumps(config), retain=True,
+                )
+                self._published_discovery.add((unique_id, ""))
+
+            # retain=True: nach einem HA-Neustart steht der Datenstand sofort
+            # wieder da - sonst waere der Eingefroren-Alarm nach jedem Neustart
+            # bis zum ersten Poll blind.
+            self._mqtt_publish(state_topic, wert, retain=True)
+
+        self._mqtt_publish(f"{MQTT_BASE}/sensor/cc600_pollstatus/attributes",
+                           json.dumps({"felder": felder, "fehler": fehler}),
+                           retain=True)
+
+        if status != getattr(self, "_diag_status_last", None):
+            zusatz = f", {fehler}" if fehler else ""
+            self.log(f"Pollstatus: {getattr(self, '_diag_status_last', None)!r} -> "
+                     f"{status!r} (Felder: {felder}{zusatz})",
+                     level="INFO" if status == "ok" else "WARNING")
+            self._diag_status_last = status
 
     # ── Zeit-Konvertierung ────────────────────────────────────────────────
     @staticmethod

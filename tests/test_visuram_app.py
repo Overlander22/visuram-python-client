@@ -726,3 +726,95 @@ class TestSetValueGeschwisterwert:
         assert client.geschrieben == []
         _, text = app._notifications[0]
         assert "steht nicht auf dem VisuRAM-Bild" in text
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Diagnose-Entities (_push_diag_mqtt) – Basis des Eingefroren-Alarms
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _make_diag_app():
+    app = _make_app()
+    app._published_discovery = set()
+    published: list[tuple] = []
+    app._mqtt_publish = lambda topic, payload, retain=False, qos=1: published.append(
+        (topic, payload, retain))
+    app._published = published
+    return app
+
+
+def _states(app) -> dict[str, str]:
+    """topic-Ende → State-Payload der publizierten State-Topics."""
+    return {t.split("/")[-2]: p for t, p, _ in app._published if t.endswith("/state")}
+
+
+class TestDiagnoseEntities:
+    def test_ok_schreibt_datenstand_und_uhr_fort(self):
+        app = _make_diag_app()
+        app._push_diag_mqtt(status="ok", felder=147, cczeit="10.09.26 03:17")
+
+        st = _states(app)
+        assert st["cc600_pollstatus"] == "ok"
+        assert st["cc600_uhr"] == "10.09.26 03:17"
+        # Datenstand und letzter Poll tragen denselben ISO-Zeitstempel (mit TZ)
+        assert st["cc600_datenstand"] == st["cc600_letzter_poll"]
+        assert "T" in st["cc600_datenstand"]
+
+    def test_keine_daten_laesst_datenstand_altern(self):
+        """VisuRAM zeigt '??': Poll laeuft, aber der Datenstand darf NICHT
+        fortgeschrieben werden – sonst altert er nie und der Alarm bleibt aus."""
+        app = _make_diag_app()
+        app._push_diag_mqtt(status="keine_daten", felder=0, cczeit="10.09.26 03:17")
+
+        st = _states(app)
+        assert "cc600_datenstand" not in st
+        assert st["cc600_letzter_poll"]
+        assert st["cc600_pollstatus"] == "keine_daten"
+        assert st["cc600_felder"] == "0"     # Beleg im Recorder: wirklich NULL Felder
+
+    def test_fehler_setzt_status_und_attribut(self):
+        app = _make_diag_app()
+        app._push_diag_mqtt(status="fehler", felder=0,
+                            fehler="ConnectionError: RAMService weg")
+
+        st = _states(app)
+        assert st["cc600_pollstatus"] == "fehler"
+        assert "cc600_datenstand" not in st
+        attrs = [json.loads(p) for t, p, _ in app._published
+                 if t.endswith("cc600_pollstatus/attributes")]
+        assert attrs[-1] == {"felder": 0, "fehler": "ConnectionError: RAMService weg"}
+
+    def test_fehlende_cczeit_ueberschreibt_die_uhr_nicht(self):
+        app = _make_diag_app()
+        app._push_diag_mqtt(status="keine_daten", felder=0, cczeit=None)
+        assert "cc600_uhr" not in _states(app)
+
+    def test_discovery_nur_einmal_states_bei_jedem_poll(self):
+        app = _make_diag_app()
+        for _ in range(3):
+            app._push_diag_mqtt(status="ok", felder=5, cczeit="10.09.26 03:17")
+
+        cfgs = [t for t, _, _ in app._published if t.endswith("/config")]
+        assert len(cfgs) == 5                      # 5 Diagnose-Entities, einmalig
+        polls = [t for t, _, _ in app._published
+                 if t.endswith("cc600_letzter_poll/state")]
+        assert len(polls) == 3                     # State bei jedem Poll
+
+    def test_discovery_config_ist_ha_tauglich(self):
+        app = _make_diag_app()
+        app._push_diag_mqtt(status="ok", felder=1, cczeit="10.09.26 03:17")
+
+        cfg = {json.loads(p)["unique_id"]: json.loads(p)
+               for t, p, _ in app._published if t.endswith("/config")}
+        assert cfg["cc600_datenstand"]["device_class"] == "timestamp"
+        assert "device_class" not in cfg["cc600_uhr"]      # freier Text, kein Zeitstempel
+        assert all(c["entity_category"] == "diagnostic" for c in cfg.values())
+
+    def test_statuswechsel_wird_geloggt(self):
+        app = _make_diag_app()
+        app._push_diag_mqtt(status="ok", felder=7)
+        app._push_diag_mqtt(status="ok", felder=7)
+        app._push_diag_mqtt(status="keine_daten", felder=0)
+
+        wechsel = [m for lvl, m in app._logged if "Pollstatus" in m]
+        assert len(wechsel) == 2                   # nur echte Wechsel, kein Spam
+        assert "keine_daten" in wechsel[-1]
