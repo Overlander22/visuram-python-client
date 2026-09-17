@@ -818,3 +818,69 @@ class TestDiagnoseEntities:
         wechsel = [m for lvl, m in app._logged if "Pollstatus" in m]
         assert len(wechsel) == 2                   # nur echte Wechsel, kein Spam
         assert "keine_daten" in wechsel[-1]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Geschwister-Arbeitswert (W2) beim Schreiben nicht stillschweigend leeren
+#
+# Geschrieben wird immer das Paar W1/W2. Den nicht adressierten Partner liest
+# die App vorher und schreibt ihn unverändert zurück. Kennt sie ihn nicht,
+# sendet sie ihn leer – und würde ihn damit löschen, falls die CC600 dort doch
+# etwas führt. Beide Sicherungen dagegen werden hier geprüft.
+# ─────────────────────────────────────────────────────────────────────────────
+class TestUnbekanntesW2:
+    def _app(self, gemeldet=None):
+        app = _make_app()
+        app._notifies: list[tuple[str, str, str]] = []
+        app._notify_user = lambda t, m, nid="x": app._notifies.append((t, m, nid))
+        if gemeldet is not None:
+            app._gemeldete_w2 = gemeldet
+        return app
+
+    def test_meldet_w2_das_wir_nicht_kennen(self):
+        """W2 leer gesendet, CC600 meldet trotzdem einen Wert zurück."""
+        app = self._app()
+        app._pruefe_unbekanntes_w2("0101420101", "", {"w1": "50,0", "w2": "3"})
+        assert len(app._notifies) == 1
+        assert "0101420101" in app._notifies[0][1]
+        assert "cc600_adr_w2" in app._notifies[0][1]
+        assert _warnings(app), "Der Fall gehört zusätzlich ins Log"
+
+    def test_meldet_nur_einmal_je_adresse(self):
+        """Sonst käme bei jeder Setzung eine neue Benachrichtigung."""
+        app = self._app()
+        for _ in range(3):
+            app._pruefe_unbekanntes_w2("0101420101", "", {"w1": "50,0", "w2": "3"})
+        assert len(app._notifies) == 1
+
+    def test_still_wenn_w2_bewusst_geschrieben_wurde(self):
+        app = self._app()
+        app._pruefe_unbekanntes_w2("0101420101", "12,0", {"w1": "50,0", "w2": "12,0"})
+        assert app._notifies == []
+
+    def test_still_wenn_der_kanal_kein_w2_fuehrt(self):
+        """Der Normalfall: einwertiger Kanal, CC600 meldet W2 leer zurück."""
+        app = self._app()
+        app._pruefe_unbekanntes_w2("0101420101", "", {"w1": "50,0", "w2": ""})
+        assert app._notifies == []
+
+
+class TestGeschwisterwertSchutz:
+    """Der Abbruch vor dem Schreiben greift jetzt auch ohne Mapping-Eintrag.
+
+    Vorher zählte nur `other_adr in self._adr_lookup`. Ein Kanal, dessen W2 auf
+    dem Bild steht, im Mapping aber fehlt, rutschte daran vorbei und bekam
+    w2="" – der zweite Arbeitswert wäre stillschweigend geleert worden.
+    """
+    def _quelltext(self):
+        import inspect
+        return inspect.getsource(visuRAM_app.VisuRAMApp._do_set_value)
+
+    def test_abbruch_prueft_auch_die_feldtabelle(self):
+        quelle = self._quelltext()
+        assert ("if not other and (other_adr in self._adr_lookup"
+                in quelle), "Der Schutz hängt nicht mehr allein am Mapping"
+        assert "or self._feld_fuer_adr(other_adr))" in quelle
+
+    def test_waechter_wird_nach_erfolg_aufgerufen(self):
+        assert "_pruefe_unbekanntes_w2(target, w2, info)" in self._quelltext()

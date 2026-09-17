@@ -777,6 +777,36 @@ class VisuRAMApp(hass.Hass):
         """HA-Event 'visuram_set_value' (aus Automationen/Skripten/REST feuerbar)."""
         self._do_set_value(data or {})
 
+    def _pruefe_unbekanntes_w2(self, target: str, gesendet_w2: str, info: dict) -> None:
+        """Warnt, wenn ein Kanal ein W2 führt, das wir nicht kennen.
+
+        Geschrieben wird immer das Paar W1/W2. Den nicht adressierten Partner
+        liest die App vorher und schreibt ihn unverändert zurück; kennt sie ihn
+        nicht, sendet sie ihn leer. Meldet die CC600 danach trotzdem ein
+        nicht-leeres W2, dann hat dieser Kanal einen zweiten Arbeitswert, der
+        weder auf dem VisuRAM-Bild noch im Kanal-Mapping steht.
+
+        Diesmal ist nichts passiert - die CC600 hat den Wert behalten. Aber
+        unser Bild des Kanals ist unvollständig, und beim nächsten Schreiben
+        (oder bei einer anderen CC600-Firmware) kann das anders ausgehen.
+        Deshalb einmal je Adresse deutlich melden, statt es unbemerkt zu lassen.
+        """
+        if str(gesendet_w2).strip() or not info.get("w2"):
+            return
+        if not hasattr(self, "_gemeldete_w2"):
+            self._gemeldete_w2: set[str] = set()
+        if target in self._gemeldete_w2:
+            return
+        self._gemeldete_w2.add(target)
+        msg = (f"Kanal {target} führt einen zweiten Arbeitswert (W2={info['w2']!r}), "
+               "der weder auf dem VisuRAM-Bild noch im Kanal-Mapping steht. Beim "
+               "Schreiben wurde W2 leer mitgesendet; die CC600 hat den Wert diesmal "
+               "behalten. Bitte cc600_adr_w2 im Mapping nachtragen, damit der Wert "
+               "künftig gelesen und unverändert zurückgeschrieben wird.")
+        self.log(f"set_value: {msg}", level="WARNING")
+        self._notify_user("VisuRAM: unbekannter zweiter Arbeitswert", msg,
+                          nid=f"visuram_w2_unbekannt_{target}")
+
     def _do_set_value(self, kwargs: dict) -> None:
         """
         Setzt einen CC600-Kanalwert (Kern-Logik für Service UND Event).
@@ -862,7 +892,15 @@ class VisuRAMApp(hass.Hass):
                         other = self._current_raw_value(client, other_adr)
                 # Sicherheit: existiert ein Geschwister-Arbeitswert, konnten wir ihn
                 # aber nicht lesen → abbrechen, um ihn nicht zu überschreiben.
-                if not other and other_adr in self._adr_lookup:
+                #
+                # Geprüft werden BEIDE Hinweise auf ein vorhandenes W2:
+                #   * die Adresse steht im Kanal-Mapping (cc600_adr_w2 gepflegt)
+                #   * ODER das Bild zeigt ein Feld für sie
+                # Früher zählte nur der erste. Ein Kanal, dessen W2 im Mapping
+                # fehlt, rutschte damit in den Zweig unten und bekam w2="" -
+                # der zweite Arbeitswert wäre stillschweigend geleert worden.
+                if not other and (other_adr in self._adr_lookup
+                                  or self._feld_fuer_adr(other_adr)):
                     if not self._feld_fuer_adr(other_adr):
                         grund = ("Adresse steht nicht auf dem VisuRAM-Bild "
                                  "(Feldtabelle veraltet oder Bild geändert)")
@@ -899,6 +937,7 @@ class VisuRAMApp(hass.Hass):
                     nid=f"visuram_setvalue_{target}")
             else:
                 self.log(f"set_value OK – ziel={target} W1={info['w1']!r} W2={info['w2']!r}")
+                self._pruefe_unbekanntes_w2(target, w2, info)
                 # Sofortiges Refresh: neuer Wert ohne Poll-Lag in HA sichtbar
                 self.run_in(self._poll, 1)
         except Exception as exc:

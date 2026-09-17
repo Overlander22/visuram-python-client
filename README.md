@@ -363,6 +363,19 @@ Erst wenn der Wert dann immer noch fehlt, bricht die App ab (Persistent
 Notification **mit Grund**) – lieber nicht schalten als den Nachbarwert mit einem
 leeren Wert überschreiben.
 
+Dieser Abbruch griff bis 17.09.2026 nur, wenn die Partneradresse **im Mapping**
+stand (`cc600_adr_w2` gepflegt). Ein Kanal, dessen W2 dort fehlt, rutschte daran
+vorbei und bekam `w2=""` – der zweite Arbeitswert wäre stillschweigend geleert
+worden. Geprüft werden jetzt **beide** Hinweise auf ein vorhandenes W2: der
+Mapping-Eintrag **oder** ein Feld auf dem VisuRAM-Bild.
+
+Gegen den Rest-Fall – die CC600 führt ein W2, das weder Bild noch Mapping kennt –
+gibt es einen Wächter **nach** dem Schreiben: Wurde `w2` leer gesendet, meldet die
+CC600 in `ROWINFO` aber einen Wert zurück, dann ist unser Bild dieses Kanals
+unvollständig. Die App meldet das einmal je Adresse als `WARNING` + Persistent
+Notification mit der Bitte, `cc600_adr_w2` nachzutragen. Passiert ist in dem
+Moment nichts (die CC600 hat den Wert behalten), aber es bleibt nicht unbemerkt.
+
 **Schreib-Freigabe (Allowlist, Default-Deny):** geschrieben wird **nur**, wenn der Ziel-Punkt
 im Mapping `"zugriff": "rw"` hat (`_is_writable()` gegen `load_adr_lookup()`, Default `ro`).
 Sonst Ablehnung + `WARNING` + Persistent Notification. Freigabe HP-kuratiert
